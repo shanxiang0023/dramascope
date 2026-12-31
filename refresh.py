@@ -3,11 +3,13 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import html
+import os
 import json
 from pathlib import Path
 import re
 import subprocess
 import time
+import threading
 
 BJT = timezone(timedelta(hours=8))
 TODAY = datetime.now(BJT).date()
@@ -17,11 +19,16 @@ REPORT = 'https://www.narku.com/'
 MISSING = set('microdrama dramadash flicktv reelsaga rapidtv sodareels dramapops storyreel flash'.split())
 FREE = set('FR PI ML KU DR DO QU FD HM RG HAR HRM MND'.split())
 ALIAS = {'candyjartv': 'candyjar', 'hotminidrama': 'hotmini'}
+STORE_LOCK = threading.Lock()
 MARKER = 'id="snapshot">'
 
 
 def get(url):
     # No authentication, no shell, no redirects outside HTTPS.
+    if url.startswith('https://apps.apple.com/'):
+        # Spread requests to the storefront, independently of iTunes and Play.
+        with STORE_LOCK:
+            time.sleep(0.73)
     r = subprocess.run(['curl', '-q', '-fsSL', '--proto', '=https', '--compressed',
                         '--max-filesize', '16000000', '--connect-timeout', '6',
                         '--max-time', '17', '--retry', '1', '--retry-max-time', '20',
@@ -203,22 +210,34 @@ def refresh(d):
     gp_apps = [a for a in apps if a.get('gpId')]
     prices = [(a, c) for a in ios_apps for c in dict.fromkeys([*a['prices'], 'GB'])
               if c != 'GB' or c in a['ratings']]
-    expected = sum(bool(a['prices'].get(c)) for a, c in prices)
-    expected_reviews = sum(bool(a['reviews']) for a in ios_apps)
+    prices.sort(key=lambda job: {'GB': 0, 'US': 1}.get(job[1], 2))
+    expected = {i for i, (a, c) in enumerate(prices) if a['prices'].get(c)}
+    expected_reviews = {i for i, (a, c) in enumerate(prices) if c == 'US' and a['reviews']}
     with ThreadPoolExecutor(3) as pool, ThreadPoolExecutor(3) as store:
         rankings = pool.submit(guarded, charts, d)
         apple_regions = pool.submit(ios, ios_apps)
         google = pool.submit(lambda: sum(bool(guarded(play, a)) for a in gp_apps))
-        results = list(store.map(lambda job: guarded(product, *job, d['keywords']), prices))
+        def read(job):
+            return guarded(product, *job, d['keywords'])
+        results = list(store.map(read, prices))
+        missed = [i for i, item in enumerate(results) if item is None]
+        print('Unresponsive storefronts:', len(missed), flush=True)
+        if 0 < len(missed) <= 65:
+            time.sleep(35)
+            for i, row in zip(missed, store.map(read, [prices[i] for i in missed])):
+                results[i] = row
     stats = dict(rankOK=bool(rankings.result()), ios=apple_regions.result(), play=google.result(),
                  prices=sum(bool(x and x[0]) for x in results),
                  reviews=sum(bool(x and x[1]) for x in results),
-                 ukPrices=sum(a.get('priceDates', {}).get('GB') == STAMP for a in ios_apps))
+                 ukPrices=sum(bool(row and row[0] and c == 'GB') for (_, c), row in zip(prices, results)),
+                 failedPages=sum(x is None for x in results))
     print('Source coverage', stats, flush=True)
-    if not any(stats.values()):
+    if not any(stats[k] for k in ['ios','rankOK','play','reviews','prices']):
         raise SystemExit('No usable sources. Leaving the prior release untouched.')
     complete = (stats['rankOK'] and stats['ios'] == len(COUNTRIES) and stats['play'] == len(gp_apps)
-                and stats['prices'] >= expected and stats['reviews'] >= expected_reviews)
+                and not stats['failedPages']
+                and all(results[i][0] for i in expected)
+                and all(results[i][1] for i in expected_reviews))
     latest = max(d['days'])
     stats.update(at=datetime.now(BJT).strftime('%Y-%m-%d %H:%M'), latest=latest,
                  markets=len(d['days'][latest]), apps=len(apps), status='ok' if complete else 'partial')
@@ -232,6 +251,10 @@ def publish(site):
     raw, suffix = rest.split('</script>', 1)
     d = json.loads(raw)
     assert d['online'] and not d['legacy'] and not d['evidence']
+    if (os.environ.get('GITHUB_EVENT_NAME') == 'schedule' and
+            d.get('sync', {}).get('at', '') >= STAMP + ' 06:00' and (site / 'status.json').exists()):
+        print('Release already collected today')
+        return
     stats = refresh(d)
     assert len(d['days']) >= 30 and len(d['catalog']) >= 54 and d['days'].keys() == d['sources'].keys()
     payload = json.dumps(d, ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', r'\u003c')
