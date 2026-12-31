@@ -3,12 +3,12 @@
   "ios": 22,
   "play": 49,
   "prices": 159,
-  "reviews": 36,
+  "reviews": 37,
   "ukPrices": 36,
   "failedPages": 0,
-  "at": "2026-12-31 17:37",
+  "at": "2026-12-31 17:39",
   "latest": "2026-12-31",
   "markets": 41,
   "apps": 60,
-  "status": "partial"
+  "status": "ok"
 }

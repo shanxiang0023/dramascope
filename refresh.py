@@ -140,7 +140,7 @@ def apple(c, apps):
         if market == a['iosMarket']:
             ver = row['version']
             updated = date.fromisoformat(row['currentVersionReleaseDate'][:10]).isoformat()
-            if not re.fullmatch(r'[a-zA-Z0-9 ._-]{1,40}', ver) or updated < a['updated']:
+            if not re.fullmatch(r'[a-zA-Z0-9 ._()-]{1,40}', ver) or updated < a['updated']:
                 continue
             a.update(version=ver, updated=updated, size=round(int(row['fileSizeBytes'])/1e6, 1))
             a['languages'] = [x for x in row['languageCodesISO2A'] if re.fullmatch('[A-Z]{2}', x)]
@@ -220,12 +220,16 @@ def refresh(d):
         def read(job):
             return guarded(product, *job, d['keywords'])
         results = list(store.map(read, prices))
-        missed = [i for i, item in enumerate(results) if item is None]
-        print('Unresponsive storefronts:', len(missed), flush=True)
+        missed = [i for i, item in enumerate(results) if item is None
+                  or (i in expected_reviews and not item[1]) or (i in expected and not item[0])]
+        print('Store checks to retry:', len(missed), flush=True)
         if 0 < len(missed) <= 65:
             time.sleep(35)
             for i, row in zip(missed, store.map(read, [prices[i] for i in missed])):
-                results[i] = row
+                if results[i] is None:
+                    results[i] = row
+                elif row:
+                    results[i] = tuple(a or b for a, b in zip(results[i], row))
     stats = dict(rankOK=bool(rankings.result()), ios=apple_regions.result(), play=google.result(),
                  prices=sum(bool(x and x[0]) for x in results),
                  reviews=sum(bool(x and x[1]) for x in results),
@@ -267,4 +271,3 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--site', type=Path, default=Path('site'))
     publish(parser.parse_args().site)
-
